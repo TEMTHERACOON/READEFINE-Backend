@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { supabase as admin } from '../config/supabase.js';
+import { db } from '../config/neon.js';
 import { requireUser } from '../middlewares/require-user.middleware.js';
 
 const router = Router();
@@ -19,34 +19,38 @@ router.post('/', requireUser, async (req, res) => {
     return res.status(400).json({ error: 'score must be a non-negative number' });
   }
 
-  const progressRecord = {
-    user_id: req.user.id,
-    lesson_id: String(lessonNumber),
-    completed,
-    updated_at: new Date().toISOString(),
-  };
-  if (score !== undefined && score !== null) progressRecord.score = score;
-
-  const { error } = await admin
-    .from('progress')
-    .upsert(progressRecord, {
-      onConflict: 'user_id,lesson_id',
-      defaultToNull: false,
-    });
-
-  if (error) return res.status(400).json({ error: error.message });
-  res.json({ ok: true });
+  try {
+    await db.query(
+      `insert into public.progress (user_id, lesson_id, completed, score, updated_at)
+       values ($1, $2, $3, $4, now())
+       on conflict (user_id, lesson_id) do update
+       set completed = excluded.completed,
+           score = case
+             when $4::numeric is null then public.progress.score
+             else excluded.score
+           end,
+           updated_at = now()`,
+      [req.user.id, String(lessonNumber), completed, score ?? null]
+    );
+    res.json({ ok: true });
+  } catch (error) {
+    console.error('Could not save progress:', error);
+    res.status(500).json({ error: 'Could not save progress.' });
+  }
 });
 
 // Get all progress for the logged-in user
 router.get('/', requireUser, async (req, res) => {
-  const { data, error } = await admin
-    .from('progress')
-    .select('lesson_id, completed, score')
-    .eq('user_id', req.user.id);
-
-  if (error) return res.status(400).json({ error: error.message });
-  res.json({ progress: data });
+  try {
+    const result = await db.query(
+      'select lesson_id, completed, score from public.progress where user_id = $1',
+      [req.user.id]
+    );
+    res.json({ progress: result.rows });
+  } catch (error) {
+    console.error('Could not load progress:', error);
+    res.status(500).json({ error: 'Could not load progress.' });
+  }
 });
 
 export default router;

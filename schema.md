@@ -1,4 +1,4 @@
-# READIFY — Database Schema (Supabase / PostgreSQL)
+# READIFY — Database Schema (Neon PostgreSQL)
 
 > **Aim:** Fight illiteracy for children, teens, and adults through voiced English-fundamentals
 > lessons and AI-checked (Gemini) tests.
@@ -11,7 +11,7 @@ This document is shared by **READIFY-Backend** and **READIFY-Frontend**. Keep bo
 
 | Area | Tables |
 |---|---|
-| Accounts & progress level | `profiles` (+ Supabase `auth.users`) |
+| Accounts & progress level | `profiles` (+ Neon Managed Better Auth `neon_auth."user"`) |
 | Learning page | `chapters`, `chapter_sections`, `section_assets` |
 | Chapter quizzes (optional MC / fill-in-the-blank) | `quiz_questions`, `quiz_choices`, `quiz_attempts`, `quiz_answers` |
 | Testing page (essay / identification) | `tests`, `test_items`, `test_attempts`, `test_responses` |
@@ -19,7 +19,7 @@ This document is shared by **READIFY-Backend** and **READIFY-Frontend**. Keep bo
 | User progression | `chapter_progress`, `levels`, `xp_events` |
 
 ```
-auth.users ─1:1─ profiles ─┬─< chapter_progress >─ chapters ─┬─< chapter_sections ─< section_assets
+neon_auth."user" ─1:1─ profiles ─┬─< chapter_progress >─ chapters ─┬─< chapter_sections ─< section_assets
                            ├─< quiz_attempts ─< quiz_answers  ├─< quiz_questions ─< quiz_choices
                            ├─< test_attempts ─< test_responses ─1:1─ ai_evaluations
                            └─< xp_events                      └─< tests ─< test_items
@@ -30,9 +30,10 @@ levels (lookup by xp)
 
 ## 2. Authentication (register & log in via email)
 
-Use **Supabase Auth** (email + password, with email confirmation). Do **not** store passwords in
-our own tables. `auth.users` is managed by Supabase; we extend it with `public.profiles`, created
-automatically by a trigger on sign-up (see §6).
+Use **Neon Managed Better Auth** for email/password and OAuth sign-in. Do **not** store passwords
+in application tables. Neon manages identities in `neon_auth."user"`; application-specific
+profiles should be created or synchronized by application logic rather than a trigger on Neon’s
+managed auth tables.
 
 ---
 
@@ -64,7 +65,7 @@ create table public.levels (
 );
 
 create table public.profiles (
-  id            uuid primary key references auth.users(id) on delete cascade,
+  id            text primary key references neon_auth."user"(id) on delete cascade,
   email         text not null unique,
   display_name  text,
   avatar_url    text,
@@ -103,7 +104,7 @@ create table public.chapter_sections (
   heading           text,
   body_text         text not null,              -- text that lights up while being read
   analogy           text,                       -- "a noun is like a name tag..."
-  audio_url         text,                       -- Supabase Storage: narration/...
+  audio_url         text,                       -- narration asset URL
   narration_source  narration_source not null default 'tts',
   narrator          text,                       -- voice actor name or TTS voice id
   word_timings      jsonb,                      -- for text highlighting, see below
@@ -116,7 +117,7 @@ create table public.section_assets (
   id           uuid primary key default gen_random_uuid(),
   section_id   uuid not null references public.chapter_sections(id) on delete cascade,
   kind         asset_kind not null default 'illustration',
-  url          text not null,                   -- Supabase Storage: chapter-assets/...
+  url          text not null,                   -- chapter asset URL
   alt_text     text not null,                   -- accessibility
   caption      text,
   order_index  int not null default 0
@@ -162,7 +163,7 @@ create table public.quiz_choices (
 
 create table public.quiz_attempts (
   id            uuid primary key default gen_random_uuid(),
-  user_id       uuid not null references public.profiles(id) on delete cascade,
+  user_id       text not null references public.profiles(id) on delete cascade,
   chapter_id    uuid not null references public.chapters(id) on delete cascade,
   score         int not null default 0,
   max_score     int not null default 0,
@@ -212,7 +213,7 @@ create table public.test_items (
 
 create table public.test_attempts (
   id            uuid primary key default gen_random_uuid(),
-  user_id       uuid not null references public.profiles(id) on delete cascade,
+  user_id       text not null references public.profiles(id) on delete cascade,
   test_id       uuid not null references public.tests(id) on delete cascade,
   status        attempt_status not null default 'in_progress',
   total_score   numeric(6,2),
@@ -249,7 +250,7 @@ create table public.ai_evaluations (
 
 ```sql
 create table public.chapter_progress (
-  user_id          uuid not null references public.profiles(id) on delete cascade,
+  user_id          text not null references public.profiles(id) on delete cascade,
   chapter_id       uuid not null references public.chapters(id) on delete cascade,
   status           progress_status not null default 'not_started',
   last_section_id  uuid references public.chapter_sections(id) on delete set null, -- resume point
@@ -262,7 +263,7 @@ create table public.chapter_progress (
 -- Append-only XP ledger; profiles.total_xp / current_level are derived from it.
 create table public.xp_events (
   id          bigint generated always as identity primary key,
-  user_id     uuid not null references public.profiles(id) on delete cascade,
+  user_id     text not null references public.profiles(id) on delete cascade,
   amount      int  not null,
   reason      text not null,                  -- 'chapter_completed', 'quiz_passed', 'test_graded'
   source_id   uuid,                           -- chapter / quiz_attempt / test_attempt id
@@ -288,7 +289,7 @@ create index on public.xp_events        (user_id);
 ## 5. AI checker integration (Gemini)
 
 **Never call Gemini from the browser** — the API key would be exposed. Grade in a
-**Supabase Edge Function** (`grade-test-attempt`) using the service-role key.
+Backend grading endpoint (`grade-test-attempt`) using a server-side database connection.
 
 Flow:
 
@@ -325,19 +326,6 @@ Pass `profiles.age_group` into the prompt so feedback suits a child vs. an adult
 ## 6. Functions & triggers
 
 ```sql
--- Create a profile on sign-up
-create function public.handle_new_user() returns trigger
-language plpgsql security definer set search_path = public as $$
-begin
-  insert into public.profiles (id, email, display_name)
-  values (new.id, new.email, new.raw_user_meta_data->>'display_name');
-  return new;
-end $$;
-
-create trigger on_auth_user_created
-  after insert on auth.users
-  for each row execute function public.handle_new_user();
-
 -- Keep total_xp and current_level in sync with the XP ledger
 create function public.apply_xp() returns trigger
 language plpgsql security definer set search_path = public as $$
@@ -378,17 +366,17 @@ Example policies:
 ```sql
 alter table public.profiles enable row level security;
 
-create policy "own profile read"   on public.profiles for select using (auth.uid() = id);
-create policy "own profile update" on public.profiles for update using (auth.uid() = id);
+create policy "own profile read"   on public.profiles for select using (auth.user_id() = id);
+create policy "own profile update" on public.profiles for update using (auth.user_id() = id);
 
 alter table public.chapters enable row level security;
 create policy "published chapters" on public.chapters for select
   using (is_published or exists (select 1 from public.profiles
-                                 where id = auth.uid() and role = 'admin'));
+                                 where id = auth.user_id() and role = 'admin'));
 
 alter table public.test_attempts enable row level security;
 create policy "own attempts" on public.test_attempts for all
-  using (user_id = auth.uid()) with check (user_id = auth.uid());
+  using (user_id = auth.user_id()) with check (user_id = auth.user_id());
 
 create view public.test_items_public with (security_invoker = true) as
   select id, test_id, order_index, kind, answer_format, passage, prompt, max_points

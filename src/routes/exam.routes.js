@@ -1,7 +1,7 @@
 import { Router } from "express";
 import { readFileSync } from "node:fs";
 import { checkAnswer } from "../services/gemini.service.js";
-import { supabase as admin } from "../config/supabase.js";
+import { db } from "../config/neon.js";
 import { requireUser } from "../middlewares/require-user.middleware.js";
 
 const router = Router();
@@ -100,25 +100,40 @@ router.post("/submit", requireUser, async (req, res) => {
   const score = identificationScore + multipleChoiceScore + essayScore;
   const total = answerSheet.identification.length + answerSheet.multipleChoice.length + 5;
   const passed = score === total;
-  const { error: saveError } = await admin.rpc("record_exam_attempt", {
-    p_user_id: req.user.id,
-    p_lesson_id: String(lessonId),
-    p_identification_answers: identificationAnswers,
-    p_multiple_choice_answers: multipleChoiceAnswers,
-    p_essay_answer: String(essayAnswer).slice(0, 2000),
-    p_score: score,
-    p_total: total,
-    p_passed: passed,
-  });
-
-  if (saveError) {
-    console.error("Could not save exam attempt:", saveError.message);
-    const migrationMissing = ["PGRST202", "PGRST205", "42P01"].includes(saveError.code);
+  let client;
+  try {
+    client = await db.connect();
+    await client.query('begin');
+    await client.query(
+      `insert into public.exam_attempts
+       (user_id, lesson_id, identification_answers, multiple_choice_answers, essay_answer, score, total, passed)
+       values ($1, $2, $3::jsonb, $4::jsonb, $5, $6, $7, $8)`,
+      [req.user.id, String(lessonId), JSON.stringify(identificationAnswers),
+       JSON.stringify(multipleChoiceAnswers), String(essayAnswer).slice(0, 2000),
+       score, total, passed]
+    );
+    if (passed) {
+      await client.query(
+        `insert into public.progress (user_id, lesson_id, completed, score, updated_at)
+         values ($1, $2, true, $3, now())
+         on conflict (user_id, lesson_id) do update
+         set completed = true, score = excluded.score, updated_at = now()`,
+        [req.user.id, String(lessonId), score]
+      );
+    }
+    await client.query('commit');
+  } catch (error) {
+    if (client) {
+      try {
+        await client.query('rollback');
+      } catch {}
+    }
+    console.error("Could not save exam attempt:", error);
     return res.status(500).json({
-      error: migrationMissing
-        ? "Exam answer storage is not set up. Run the latest sql/progress.sql in Supabase."
-        : "The exam was graded but its answers could not be saved.",
+      error: "The exam was graded but its answers could not be saved.",
     });
+  } finally {
+    if (client) client.release();
   }
 
   res.json({
@@ -138,38 +153,31 @@ router.get("/attempt/:lessonId", requireUser, async (req, res) => {
   if (!Number.isInteger(lessonNumber) || lessonNumber < 1 || lessonNumber > 40) {
     return res.status(400).json({ error: "lessonId must be between 1 and 40" });
   }
-
-  const [{ data: attempt, error: attemptError }, { data: passedAttempt, error: passedError }] = await Promise.all([
-    admin
-      .from("exam_attempts")
-      .select("identification_answers, multiple_choice_answers, essay_answer, score, total, passed, created_at")
-      .eq("user_id", req.user.id)
-      .eq("lesson_id", String(lessonNumber))
-      .order("created_at", { ascending: false })
-      .limit(1)
-      .maybeSingle(),
-    admin
-      .from("exam_attempts")
-      .select("id")
-      .eq("user_id", req.user.id)
-      .eq("lesson_id", String(lessonNumber))
-      .eq("passed", true)
-      .limit(1)
-      .maybeSingle(),
-  ]);
-
-  if (attemptError || passedError) {
-    const error = attemptError || passedError;
-    console.error("Could not load exam attempt:", error.message);
-    const migrationMissing = ["PGRST202", "PGRST205", "42P01"].includes(error.code);
-    return res.status(500).json({
-      error: migrationMissing
-        ? "Exam answer storage is not set up. Run the latest sql/progress.sql in Supabase."
-        : "Could not load your saved exam answers.",
+  try {
+    const [attemptResult, passedResult] = await Promise.all([
+      db.query(
+        `select identification_answers, multiple_choice_answers, essay_answer, score, total, passed, created_at
+         from public.exam_attempts
+         where user_id = $1 and lesson_id = $2
+         order by created_at desc
+         limit 1`,
+        [req.user.id, String(lessonNumber)]
+      ),
+      db.query(
+        `select id from public.exam_attempts
+         where user_id = $1 and lesson_id = $2 and passed = true
+         limit 1`,
+        [req.user.id, String(lessonNumber)]
+      ),
+    ]);
+    res.json({
+      attempt: attemptResult.rows[0] ?? null,
+      lessonCompleted: passedResult.rows.length > 0,
     });
+  } catch (error) {
+    console.error("Could not load exam attempt:", error);
+    return res.status(500).json({ error: "Could not load your saved exam answers." });
   }
-
-  res.json({ attempt, lessonCompleted: Boolean(passedAttempt) });
 });
 
 export default router;

@@ -7,7 +7,7 @@ TEST CHECKER AFTER EACH LESSON
 -Integrate GEMINI to become a checker for the answers
 
 ACCOUNT REGISTRATION AND LOGIN
--Configure Supabase.
+-Configure Neon PostgreSQL.
 
 ACCOUNT PROGRESSION FOR EACH USER
 -it fills up the bar in homepage
