@@ -47,4 +47,46 @@ router.post('/login', async (req, res) => {
   });
 });
 
+router.get('/session', async (req, res) => {
+  const token = req.headers.authorization?.match(/^Bearer\s+(.+)$/i)?.[1];
+  if (!token) return res.status(401).json({ error: 'Not logged in' });
+
+  const { data, error } = await supabase.auth.getUser(token);
+  if (error || !data.user) {
+    return res.status(401).json({ error: 'Session is invalid or expired. Please log in again.' });
+  }
+
+  res.json({
+    user: {
+      id: data.user.id,
+      email: data.user.email,
+      fullName: data.user.user_metadata?.full_name ?? '',
+    },
+  });
+});
+
+router.post('/logout', async (req, res) => {
+  const token = req.headers.authorization?.match(/^Bearer\s+(.+)$/i)?.[1];
+  if (!token) return res.status(401).json({ error: 'Not logged in' });
+
+  try {
+    const supabaseUrl = env.supabaseUrl.replace(/\/+$/, '');
+    const response = await fetch(`${supabaseUrl}/auth/v1/logout`, {
+      method: 'POST',
+      headers: {
+        apikey: env.supabaseAnonKey,
+        Authorization: `Bearer ${token}`,
+      },
+    });
+    if (!response.ok) {
+      console.error('Supabase logout failed:', response.status);
+      return res.status(502).json({ error: 'Could not log out.' });
+    }
+    res.json({ ok: true });
+  } catch (error) {
+    console.error('Could not reach Supabase logout:', error);
+    res.status(502).json({ error: 'Could not log out.' });
+  }
+});
+
 export default router;
