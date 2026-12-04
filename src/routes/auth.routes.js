@@ -1,54 +1,33 @@
 import { Router } from 'express';
-import {
-  authUser,
-  forwardAuthCookies,
-  publicUser,
-  readAuthResponse,
-  requestNeonAuth,
-} from '../services/neon-auth.service.js';
+import { createClient } from '@supabase/supabase-js';
+import { env } from '../config/env.js';
 
 const router = Router();
+const supabase = createClient(env.supabaseUrl, env.supabaseAnonKey);
 
 router.post('/signup', async (req, res) => {
   const { fullName, email, password } = req.body ?? {};
   const name = String(fullName ?? '').trim();
   const normalizedEmail = String(email ?? '').trim().toLowerCase();
-  if (!name || !normalizedEmail || typeof password !== 'string' || password.length < 8) {
+  if (!name || !normalizedEmail || typeof password !== 'string' || password.length < 6) {
     return res.status(400).json({ error: 'Invalid input' });
   }
 
   try {
-    const upstream = await requestNeonAuth('sign-up/email', req, {
-      method: 'POST',
-      body: { name, email: normalizedEmail, password },
+    const { data, error } = await supabase.auth.signUp({
+      email: normalizedEmail,
+      password,
+      options: { data: { full_name: name } },
     });
-    forwardAuthCookies(upstream, res);
-    const payload = await readAuthResponse(upstream);
-    if (!upstream.ok) {
-      return res.status(upstream.status).json({
-        error: payload?.message ?? payload?.error ?? 'Could not create account.',
-      });
-    }
-
-    const user = authUser(payload);
-    if (!user) {
-      console.error('Neon Auth signup response did not contain a user:', payload);
-      return res.status(502).json({ error: 'Neon Auth returned an invalid signup response.' });
-    }
-    const setCookies = upstream.headers.getSetCookie?.()
-      ?? [upstream.headers.get('set-cookie')].filter(Boolean);
-    const hasSessionCookie = setCookies.some((cookie) => cookie.includes('session_token'));
+    if (error) return res.status(400).json({ error: error.message });
     res.status(201).json({
-      user: publicUser(user),
-      requiresEmailConfirmation: user.emailVerified !== true || !hasSessionCookie,
+      user: data.user,
+      accessToken: data.session?.access_token ?? null,
+      requiresEmailConfirmation: !data.session,
     });
   } catch (error) {
     console.error('Signup failed:', error);
-    res.status(error.statusCode ?? 502).json({
-      error: error.statusCode === 500
-        ? 'Server authentication is not configured.'
-        : 'Could not reach Neon Auth.',
-    });
+    res.status(502).json({ error: 'Could not reach Supabase Auth.' });
   }
 });
 
@@ -60,93 +39,28 @@ router.post('/login', async (req, res) => {
   }
 
   try {
-    const upstream = await requestNeonAuth('sign-in/email', req, {
-      method: 'POST',
-      body: { email: normalizedEmail, password },
+    const { data, error } = await supabase.auth.signInWithPassword({
+      email: normalizedEmail,
+      password,
     });
-    const payload = await readAuthResponse(upstream);
-    if (!upstream.ok) {
-      return res.status(upstream.status).json({
-        error: payload?.message ?? payload?.error ?? 'Could not log in.',
-      });
-    }
-
-    const user = authUser(payload);
-    if (!user) {
-      console.error('Neon Auth login response did not contain a user:', payload);
-      return res.status(502).json({ error: 'Neon Auth returned an invalid login response.' });
-    }
-    if (user.emailVerified !== true) {
-      return res.status(403).json({ error: 'Please verify your email before logging in.' });
-    }
-
-    forwardAuthCookies(upstream, res);
-    res.json({ user: publicUser(user) });
+    if (error) return res.status(401).json({ error: error.message });
+    res.json({ user: data.user, accessToken: data.session.access_token });
   } catch (error) {
     console.error('Login failed:', error);
-    res.status(error.statusCode ?? 502).json({
-      error: error.statusCode === 500
-        ? 'Server authentication is not configured.'
-        : 'Could not reach Neon Auth.',
-    });
+    res.status(502).json({ error: 'Could not reach Supabase Auth.' });
   }
 });
 
 router.get('/session', async (req, res) => {
-  if (!req.headers.cookie) return res.status(401).json({ error: 'Not logged in' });
-
-  try {
-    const upstream = await requestNeonAuth('get-session', req, {
-      method: 'GET',
-      body: undefined,
-    });
-    forwardAuthCookies(upstream, res);
-    const payload = await readAuthResponse(upstream);
-    if (!upstream.ok) {
-      return res.status(upstream.status >= 500 ? 502 : 401)
-        .json({ error: 'Could not verify your session.' });
-    }
-
-    const user = authUser(payload);
-    if (!user) return res.status(401).json({ error: 'Not logged in' });
-    if (user.emailVerified !== true) {
-      return res.status(403).json({ error: 'Please verify your email before continuing.' });
-    }
-    res.json({ user: publicUser(user) });
-  } catch (error) {
-    console.error('Could not read Neon Auth session:', error);
-    res.status(error.statusCode ?? 502).json({
-      error: error.statusCode === 500
-        ? 'Server authentication is not configured.'
-        : 'Could not verify your session.',
-    });
-  }
+  const token = req.headers.authorization?.replace(/^Bearer\s+/i, '');
+  if (!token) return res.status(401).json({ error: 'Not logged in' });
+  const { data, error } = await supabase.auth.getUser(token);
+  if (error || !data.user) return res.status(401).json({ error: 'Session is invalid or expired.' });
+  res.json({ user: data.user });
 });
 
-router.post('/logout', async (req, res) => {
-  if (!req.headers.cookie) return res.json({ ok: true });
-
-  try {
-    const upstream = await requestNeonAuth('sign-out', req, {
-      method: 'POST',
-      body: undefined,
-    });
-    forwardAuthCookies(upstream, res);
-    const payload = await readAuthResponse(upstream);
-    if (!upstream.ok) {
-      return res.status(upstream.status >= 500 ? 502 : upstream.status).json({
-        error: payload?.message ?? payload?.error ?? 'Could not log out.',
-      });
-    }
-    res.json({ ok: true });
-  } catch (error) {
-    console.error('Logout failed:', error);
-    res.status(error.statusCode ?? 502).json({
-      error: error.statusCode === 500
-        ? 'Server authentication is not configured.'
-        : 'Could not reach Neon Auth.',
-    });
-  }
+router.post('/logout', async (_req, res) => {
+  res.json({ ok: true });
 });
 
 export default router;
