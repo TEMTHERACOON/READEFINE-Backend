@@ -1,7 +1,7 @@
 # READIFY Backend
 
-Express (JavaScript, ES modules) API for READEFINE. Supabase provides authentication,
-published chapters, and learner progress; Gemini powers the answer checker.
+Express (JavaScript, ES modules) API for READEFINE. Neon Managed Auth handles accounts
+and sessions; Supabase stores chapters and learner progress; Gemini powers the answer checker.
 
 ## Setup
 
@@ -10,24 +10,30 @@ npm install
 npm run dev    # https://readefine-backend.vercel.app///api/health
 ```
 
-Requires Node 20+. Optional overrides: `PORT` (default `3000`) and `CORS_ORIGIN`
-(comma-separated frontend origins; defaults include `http://localhost:5500` and
-`http://localhost:5173`). Configure `SUPABASE_URL`, `SUPABASE_ANON_KEY`,
-`SUPABASE_SECRET_KEY`, and `GEMINI_API_KEY` in `.env` using `.env.sample` as a template.
-Keep the secret key in the backend only.
+Requires Node 20+. Configure these variables in the backend environment:
+
+- `NEON_AUTH_BASE_URL`: copy the complete URL from Neon **Settings → Better Auth → Project Info**.
+- `SUPABASE_URL` and `SUPABASE_SECRET_KEY`: keep the Supabase service key backend-only.
+- `CORS_ORIGIN`: comma-separated allowed frontend origins.
+- `GEMINI_API_KEY` and optionally `GEMINI_MODEL`.
+
+Enable email verification in Neon Auth and add the frontend production origin to Neon Auth's
+trusted domains. Run `sql/progress.sql` in the Supabase SQL Editor after backing up existing
+data. It creates a Neon-to-Supabase user mapping and migrates existing Supabase user IDs so
+their saved progress remains linked when they verify the same email in Neon.
 
 ## Deploying (e.g. Render)
 
 The `.env` file is gitignored and is **not** deployed. Set the environment variables in your
 hosting provider's dashboard instead (Render: **Environment** → **Add Environment Variable**):
-`PORT` (Render sets this automatically), `CORS_ORIGIN`, `SUPABASE_URL`, `SUPABASE_ANON_KEY`,
-`SUPABASE_SECRET_KEY`, `GEMINI_API_KEY`, and optionally `GEMINI_MODEL`. The `start` script runs
-`node src/server.js` without `--env-file`, so it relies on those injected variables.
+`PORT` (Render sets this automatically), `CORS_ORIGIN`, `NEON_AUTH_BASE_URL`,
+`SUPABASE_URL`, `SUPABASE_SECRET_KEY`, `GEMINI_API_KEY`, and optionally `GEMINI_MODEL`.
+The `start` script runs `node src/server.js` without `--env-file`, so it relies on those
+injected variables.
 
-Serve `READIFINE-Frontend` from a local web server (for example, VS Code Live Server on port
-`5500`) rather than opening the HTML files as `file://` URLs. The frontend calls
-`https://readefine-backend.vercel.app///api` by default; set `window.READIFINE_API_URL` before loading `api.js`
-to use a different backend URL.
+Deploy `READIFINE-Frontend` to Vercel with its `/api` rewrite to this backend. The rewrite
+keeps Neon session cookies same-origin for the browser. Locally, serve the frontend with a web
+server (for example, VS Code Live Server on port `5500`) rather than opening HTML as `file://`.
 
 ## Structure
 
@@ -62,5 +68,5 @@ src/
 | POST | `/api/auth/signup` | Create an account |
 | POST | `/api/auth/login` | Sign in |
 | GET | `/api/chapters` | List published chapters |
-| GET/POST | `/api/progress` | Read or save learner progress (Bearer token required) |
+| GET/POST | `/api/progress` | Read or save learner progress (Neon session required) |
 | POST | `/api/exam/check` | Check an answer with Gemini |
