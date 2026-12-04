@@ -23,6 +23,7 @@ router.post('/signup', async (req, res) => {
     res.status(201).json({
       user: data.user,
       accessToken: data.session?.access_token ?? null,
+      refreshToken: data.session?.refresh_token ?? null,
       requiresEmailConfirmation: !data.session,
     });
   } catch (error) {
@@ -44,7 +45,11 @@ router.post('/login', async (req, res) => {
       password,
     });
     if (error) return res.status(401).json({ error: error.message });
-    res.json({ user: data.user, accessToken: data.session.access_token });
+    res.json({
+      user: data.user,
+      accessToken: data.session.access_token,
+      refreshToken: data.session.refresh_token,
+    });
   } catch (error) {
     console.error('Login failed:', error);
     res.status(502).json({ error: 'Could not reach Supabase Auth.' });
@@ -57,6 +62,22 @@ router.get('/session', async (req, res) => {
   const { data, error } = await supabase.auth.getUser(token);
   if (error || !data.user) return res.status(401).json({ error: 'Session is invalid or expired.' });
   res.json({ user: data.user });
+});
+
+router.post('/refresh', async (req, res) => {
+  const refreshToken = req.body?.refreshToken;
+  if (!refreshToken) return res.status(401).json({ error: 'No refresh session is available.' });
+
+  const { data, error } = await supabase.auth.refreshSession({ refresh_token: refreshToken });
+  if (error || !data.session || !data.user) {
+    return res.status(401).json({ error: 'Session is invalid or expired. Please log in again.' });
+  }
+
+  res.json({
+    user: data.user,
+    accessToken: data.session.access_token,
+    refreshToken: data.session.refresh_token,
+  });
 });
 
 router.post('/logout', async (_req, res) => {
